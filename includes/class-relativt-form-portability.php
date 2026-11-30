@@ -77,6 +77,8 @@ final class Relativt_Form_Portability {
 		'xf_step_prev_icon'   => 'key',
 		// Sidkontext (1.16.0). Se OPTIONAL_FIELDS.
 		'xf_post_context'     => 'bool',
+		// Cookie-samtycket i inskicket (1.18.0). Se OPTIONAL_FIELDS.
+		'xf_cookie_consent'   => 'bool',
 		/*
 		 * Webhook (1.17.0). Adressen och namnet på det egna huvudet följer
 		 * med; av/på och huvudets VÄRDE (hemligheten) gör det aldrig. Ett
@@ -95,7 +97,7 @@ final class Relativt_Form_Portability {
 	 * ett formulär som inte använder dem är oförändrad. Vid import behandlas
 	 * de som alla andra.
 	 */
-	private const OPTIONAL_FIELDS = [ 'xf_post_context', 'xf_webhook_url', 'xf_webhook_header_name' ];
+	private const OPTIONAL_FIELDS = [ 'xf_post_context', 'xf_webhook_url', 'xf_webhook_header_name', 'xf_cookie_consent' ];
 
 	private const FIELD_ROW = [
 		'type'        => 'type',

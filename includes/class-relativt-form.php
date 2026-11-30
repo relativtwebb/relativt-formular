@@ -251,6 +251,26 @@ final class Relativt_Form {
 		'click_ids'   => [ 'marketing' ],
 	];
 
+	/**
+	 * Besökarens cookie-samtycke i inskicket (1.18.0): metafältet på
+	 * inskicket. Hålls utanför _xf_meta, så att mailet, webhooken och
+	 * relativt_form_submitted får exakt samma metadata som förut.
+	 */
+	public const COOKIE_CONSENT_META = '_xf_cookie_consent';
+
+	/** Kategorierna som sparas, med etiketter för vyn, CSV:n och integritetsexporten. */
+	public const COOKIE_CONSENT_CATEGORIES = [
+		'statistics' => 'statistik',
+		'marketing'  => 'marknadsföring',
+	];
+
+	/** Lägena: godkänt, nekat, och inget val (kakan saknas eller gäller en äldre samtyckesversion). */
+	public const COOKIE_CONSENT_STATES = [
+		'granted' => 'Godkänt',
+		'denied'  => 'Nekat',
+		'none'    => 'Inget val',
+	];
+
 	/** Formulärdefinitioner per formulär-id, cachade för sidladdningen. */
 	private static array $fields_cache = [];
 
@@ -1323,6 +1343,21 @@ final class Relativt_Form {
 					'default_value'=> 0,
 					'instructions' => 'Sidans titel och post-ID följer med i mailet, det sparade inskicket och CSV-exporten, och sajtens egen kod får veta vilken sida formuläret skickades från. Krävs för alternativ som skiljer sig mellan sidor (filtret relativt_form_field_choices). Töm sidcachen efter att du slagit på det.',
 				],
+				/*
+				 * Cookie-samtycket (1.18.0). Av som standard, och visas bara när
+				 * Relativt Cookie Consent är aktivt – utan det finns inget att läsa.
+				 */
+				...( defined( 'RCC_VERSION' ) ? [
+					[
+						'key'          => 'field_xf_cookie_consent',
+						'label'        => 'Spara besökarens cookie-samtycke',
+						'name'         => 'xf_cookie_consent',
+						'type'         => 'true_false',
+						'ui'           => 1,
+						'default_value'=> 0,
+						'instructions' => 'Vad besökaren valt i cookie-rutan (Relativt Cookie Consent) när formuläret skickades – statistik och marknadsföring, var för sig godkänt, nekat eller inget val. Syns i inskicket och som två kolumner sist i CSV-exporten, inte i mailet. Kräver att inskick sparas.',
+					],
+				] : [] ),
 
 				[ 'key' => 'field_xf_tab_protect', 'label' => 'Skydd', 'type' => 'tab' ],
 				[
@@ -3027,6 +3062,16 @@ final class Relativt_Form {
 
 		if ( $entry_id ) {
 			update_post_meta( $entry_id, '_xf_mail_ok', $sent ? '1' : '0' );
+
+			/*
+			 * 1.18.0: cookie-samtycket, bara med inställningen på och
+			 * Relativt Cookie Consent på sajten. Eget metafält, inte i $meta –
+			 * mailet, webhooken och relativt_form_submitted är oförändrade.
+			 */
+			$cookie_consent = $this->cookie_consent_record( $form_id );
+			if ( null !== $cookie_consent ) {
+				update_post_meta( $entry_id, self::COOKIE_CONSENT_META, $cookie_consent );
+			}
 		}
 
 		if ( ! $sent && ! $entry_id ) {
@@ -3873,6 +3918,170 @@ final class Relativt_Form {
 		return '' !== $text ? 'Godkänt: ' . mb_substr( $text, 0, 500 ) : 'Godkänt';
 	}
 
+	/* ---------------------------------------------------------------------
+	 * Cookie-samtycket i inskicket (1.18.0)
+	 *
+	 * Vad besökaren valt i Relativt Cookie Consent när formuläret skickades:
+	 * statistik och marknadsföring, var för sig godkänt, nekat eller inget
+	 * val. Läses på servern ur samtyckeskakan i själva inskicket – /submit
+	 * är ett POST-anrop och cachas inte, så det är besökarens egen kaka.
+	 *
+	 * Av som standard, per formulär ("Spara besökarens cookie-samtycke"
+	 * under Lagring, som bara visas med Relativt Cookie Consent). Utan
+	 * inställningen eller utan cookie-pluginet sparas ingenting, och då syns
+	 * inget i vyn, CSV:n eller integritetsexporten heller: allt där styrs av
+	 * om inskicket har metafältet.
+	 * ------------------------------------------------------------------ */
+
+	/**
+	 * Är "Spara besökarens cookie-samtycke" på, och Relativt Cookie Consent
+	 * aktivt? Av som standard: ett formulär som inte slår på inställningen
+	 * sparar exakt samma data som i 1.17.0.
+	 */
+	public function cookie_consent_enabled( int $form_id ): bool {
+		return defined( 'RCC_VERSION' ) && (bool) $this->setting( $form_id, 'xf_cookie_consent', false );
+	}
+
+	/**
+	 * Samtycket som ska sparas med inskicket, eller null om inget ska sparas.
+	 *
+	 * Inget sparas när
+	 *  - Relativt Cookie Consent inte är aktivt på sajten,
+	 *  - formulärets inställning "Spara besökarens cookie-samtycke" är av
+	 *    (standard),
+	 *  - inskicket kommer från en annan domän (headless): samtyckeskakan hör
+	 *    till WordPress-domänen och följer inte med, och "inget val" vore då
+	 *    fel – frontend har sitt eget samtyckesverktyg,
+	 *  - filtret relativt_form_store_cookie_consent svarar false.
+	 *
+	 * @return array{statistics:string,marketing:string}|null
+	 */
+	public function cookie_consent_record( int $form_id ): ?array {
+		if ( ! $this->cookie_consent_enabled( $form_id ) ) {
+			return null;
+		}
+
+		/**
+		 * Spara besökarens cookie-samtycke med inskicket (1.18.0).
+		 *
+		 * Standard: ja, utom när inskicket kommer från en annan domän än
+		 * sajtens (headless). Körs bara när Relativt Cookie Consent är aktivt
+		 * och formulärets inställning är på.
+		 *
+		 * @param bool $store   Om samtycket ska sparas.
+		 * @param int  $form_id Formulärets id.
+		 */
+		if ( ! apply_filters( 'relativt_form_store_cookie_consent', $this->same_origin_request(), $form_id ) ) {
+			return null;
+		}
+
+		$consent = $this->read_cookie_consent();
+		$out     = [];
+		foreach ( array_keys( self::COOKIE_CONSENT_CATEGORIES ) as $category ) {
+			$out[ $category ] = null === $consent ? 'none' : ( ! empty( $consent[ $category ] ) ? 'granted' : 'denied' );
+		}
+
+		return $out;
+	}
+
+	/**
+	 * Samtycket i Relativt Cookie Consent, eller null om besökaren inte gjort
+	 * ett val för sajtens nuvarande samtyckesversion.
+	 *
+	 * I första hand cookie-pluginets egen rcc_get_consent() (1.4.0+), som
+	 * vet hur kakan ska tolkas. Äldre versioner av cookie-pluginet saknar
+	 * den, och då läses kakan här – med samma regler som formulärets skript
+	 * använder när det läser kakan direkt: samtycket gäller bara om dess
+	 * version stämmer med sajtens samtyckesversion, och okänd version
+	 * betyder inget val.
+	 *
+	 * @return array{statistics:bool,marketing:bool}|null
+	 */
+	private function read_cookie_consent(): ?array {
+		try {
+			if ( function_exists( 'rcc_get_consent' ) ) {
+				$consent = rcc_get_consent();
+				return is_array( $consent ) ? [
+					'statistics' => ! empty( $consent['statistics'] ),
+					'marketing'  => ! empty( $consent['marketing'] ),
+				] : null;
+			}
+
+			$name = function_exists( 'rcc_cookie_name' ) ? (string) rcc_cookie_name() : 'relativt_cookie_consent';
+			$raw  = isset( $_COOKIE[ $name ] ) && is_string( $_COOKIE[ $name ] ) ? (string) wp_unslash( $_COOKIE[ $name ] ) : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- JSON som kontrolleras fält för fält nedan.
+			if ( '' === $raw || strlen( $raw ) > 4096 || ! function_exists( 'rcc_get_settings' ) ) {
+				return null;
+			}
+
+			$data = json_decode( $raw, true );
+			if ( ! is_array( $data ) ) {
+				return null;
+			}
+
+			$settings = rcc_get_settings();
+			$current  = max( 1, (int) ( is_array( $settings ) ? ( $settings['consent_version'] ?? 1 ) : 1 ) );
+			$version  = (int) ( is_scalar( $data['version'] ?? null ) ? $data['version'] : 0 );
+			if ( ( $version > 0 ? $version : 1 ) !== $current ) {
+				return null;
+			}
+
+			$yes = static fn( $value ): bool => true === $value || 'allow' === $value || 'granted' === $value;
+			return [
+				'statistics' => $yes( $data['statistics'] ?? null ),
+				'marketing'  => $yes( $data['marketing'] ?? null ),
+			];
+		} catch ( \Throwable $e ) {
+			// Ett trasigt samtyckesverktyg får aldrig stoppa ett inskick.
+			return null;
+		}
+	}
+
+	/**
+	 * Kommer inskicket från sajtens egen domän? En webbläsare skickar
+	 * Origin med varje POST; saknas den räknas anropet som sajtens eget.
+	 */
+	private function same_origin_request(): bool {
+		$origin = trim( (string) ( $_SERVER['HTTP_ORIGIN'] ?? '' ) );
+		if ( '' === $origin ) {
+			return true;
+		}
+
+		$host = strtolower( (string) wp_parse_url( $origin, PHP_URL_HOST ) );
+		if ( '' === $host ) {
+			return false; // Origin: null (sandlådad sida) – kakan följer inte med.
+		}
+
+		$own = [ strtolower( (string) wp_parse_url( home_url(), PHP_URL_HOST ) ) ];
+		if ( function_exists( 'site_url' ) ) {
+			$own[] = strtolower( (string) wp_parse_url( site_url(), PHP_URL_HOST ) );
+		}
+
+		return in_array( $host, $own, true );
+	}
+
+	/**
+	 * Det sparade cookie-samtycket som etikett => läge, i fast ordning, eller
+	 * en tom lista om inskicket inte har något (sparat utan Relativt Cookie
+	 * Consent, före 1.18.0 eller från en annan domän).
+	 *
+	 * @return array<string,string> T.ex. [ 'statistik' => 'Godkänt', 'marknadsföring' => 'Nekat' ].
+	 */
+	public function cookie_consent_display( int $entry_id ): array {
+		$stored = get_post_meta( $entry_id, self::COOKIE_CONSENT_META, true );
+		if ( ! is_array( $stored ) ) {
+			return [];
+		}
+
+		$out = [];
+		foreach ( self::COOKIE_CONSENT_CATEGORIES as $category => $label ) {
+			$state = (string) ( $stored[ $category ] ?? '' );
+			if ( isset( self::COOKIE_CONSENT_STATES[ $state ] ) ) {
+				$out[ $label ] = self::COOKIE_CONSENT_STATES[ $state ];
+			}
+		}
+		return $out;
+	}
+
 	/**
 	 * Besökarens IP. Bakom Cloudflare eller annan proxy är REMOTE_ADDR
 	 * proxyns adress – då delar ALLA besökare samma frekvensspärr (fem inskick
@@ -4524,6 +4733,21 @@ final class Relativt_Form {
 			echo '</tbody></table>';
 		}
 
+		// 1.18.0: cookie-samtycket, bara för inskick som har det.
+		$cookie_consent = $this->cookie_consent_display( (int) $post->ID );
+		if ( $cookie_consent ) {
+			echo '<h4>Cookie-samtycke</h4><table class="widefat striped"><tbody>';
+			foreach ( $cookie_consent as $label => $state ) {
+				printf(
+					'<tr><th style="width:200px">%s</th><td>%s</td></tr>',
+					esc_html( ucfirst( $label ) ),
+					esc_html( $state )
+				);
+			}
+			echo '</tbody></table>';
+			echo '<p class="description">Besökarens val i cookie-rutan när formuläret skickades.</p>';
+		}
+
 		// 1.17.0: webhookens status och Skicka om, bara för inskick som har en webhook.
 		if ( class_exists( 'Relativt_Form_Webhook', false ) ) {
 			echo Relativt_Form_Webhook::instance()->entry_box( (int) $post->ID ); // phpcs:ignore WordPress.Security.EscapeOutput -- escapad i metoden.
@@ -4669,6 +4893,17 @@ final class Relativt_Form {
 		$tail      = [ "\0post_title" => 'Sidtitel', "\0post_id" => 'Post-ID' ];
 		$tail_used = false;
 
+		/*
+		 * 1.18.0: cookie-samtycket, allra sist och bara om något av inskicken
+		 * har det. Inskick utan (äldre, eller från en annan domän) får tomma
+		 * celler – skilt från "Inget val".
+		 */
+		$cookie_tail = [];
+		foreach ( self::COOKIE_CONSENT_CATEGORIES as $label ) {
+			$cookie_tail[ "\0cookie_" . $label ] = 'Cookie-samtycke ' . $label;
+		}
+		$cookie_used = false;
+
 		foreach ( $entries as $entry ) {
 			$values = get_post_meta( $entry->ID, '_xf_values', true );
 			$meta   = get_post_meta( $entry->ID, '_xf_meta', true );
@@ -4701,6 +4936,10 @@ final class Relativt_Form {
 				$row["\0post_id"]    = (string) $meta['post_id'];
 				$tail_used           = true;
 			}
+			foreach ( $this->cookie_consent_display( (int) $entry->ID ) as $label => $state ) {
+				$row[ "\0cookie_" . $label ] = $state;
+				$cookie_used                  = true;
+			}
 
 			$rows[] = $row;
 		}
@@ -4709,6 +4948,10 @@ final class Relativt_Form {
 		if ( $tail_used ) {
 			$columns = array_merge( $columns, array_keys( $tail ) );
 			$header  = array_merge( $header, array_values( $tail ) );
+		}
+		if ( $cookie_used ) {
+			$columns = array_merge( $columns, array_keys( $cookie_tail ) );
+			$header  = array_merge( $header, array_values( $cookie_tail ) );
 		}
 
 		nocache_headers();
@@ -4899,6 +5142,10 @@ final class Relativt_Form {
 		}
 		foreach ( is_array( $meta['utm'] ?? null ) ? $meta['utm'] : [] as $k => $v ) {
 			$data[] = [ 'name' => $this->meta_label( (string) $k ), 'value' => (string) $v ];
+		}
+		// 1.18.0: bara för inskick som har cookie-samtycket.
+		foreach ( $this->cookie_consent_display( $entry_id ) as $label => $state ) {
+			$data[] = [ 'name' => 'Cookie-samtycke ' . $label, 'value' => $state ];
 		}
 
 		return $data;
