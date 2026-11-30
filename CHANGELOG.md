@@ -3,6 +3,33 @@
 Formatet följer [Keep a Changelog](https://keepachangelog.com/sv/1.1.0/).
 Versionerna följer [semantisk versionshantering](https://semver.org/lang/sv/).
 
+## [1.18.0] – 2026-11-30
+
+Nytt: **cookie-samtycket i inskicket.** Per formulär, **av som standard**, och bara på sajter med Relativt Cookie Consent. Ett formulär som inte slår på det är oförändrat. Regressionstestet mot 1.15.0 är grönt utan cookie-pluginet, med cookie-pluginet och inställningen av (identiskt), och med inställningen på (identiskt när exakt tilläggen nedan plockats bort).
+
+### Tillagt
+- **Inställningen Spara besökarens cookie-samtycke** (`xf_cookie_consent`) under Inställningar → Lagring, av som standard. Den visas bara när Relativt Cookie Consent är aktivt. Den följer med i JSON-exporten bara när den är på, så att exporten av befintliga formulär är oförändrad.
+- **Besökarens cookie-samtycke sparas med inskicket** när inställningen är på. När inskicket kommer in läses samtyckeskakan `relativt_cookie_consent` på servern, och statistik och marknadsföring sparas var för sig som *Godkänt*, *Nekat* eller *Inget val* (kakan saknas, är oläslig eller gäller en äldre samtyckesversion än sajtens). I första hand med cookie-pluginets `rcc_get_consent()` (1.4.0+), annars med samma regler som formulärets skript.
+- **Inskicket i wp-admin:** tabellen *Cookie-samtycke* under metadatan.
+- **CSV-exporten:** kolumnerna *Cookie-samtycke statistik* och *Cookie-samtycke marknadsföring*, allra sist (efter *Sidtitel* och *Post-ID*), och bara om något av de exporterade inskicken har samtycket. Inskick utan får tomma celler.
+- **Integritetsexporten:** två rader, *Cookie-samtycke statistik* och *Cookie-samtycke marknadsföring*, för inskick som har samtycket.
+- **Filtret `relativt_form_store_cookie_consent`** körs bara när inställningen är på. Det kan stänga av sparandet, men inte slå på det för ett formulär med inställningen av.
+- `Relativt_Form::COOKIE_CONSENT_META` (`_xf_cookie_consent`), `COOKIE_CONSENT_CATEGORIES`, `COOKIE_CONSENT_STATES`, `cookie_consent_enabled()`, `cookie_consent_record()` och `cookie_consent_display()`.
+- Tester: 317 nya server-assertions, varav två nya regressionsvarv mot 1.15.0 med Relativt Cookie Consent aktivt: med inställningen av (`php tests/regression-snapshots.php rcc`) och på (`rcc-pa`).
+
+### Ändrat
+- `register_fields()`: inställningen läggs efter *Koppla inskicket till sidan*, bara med Relativt Cookie Consent.
+- `Relativt_Form_Portability`: `xf_cookie_consent` i vitlistan och bland de inställningar som bara exporteras när de är på.
+- `rest_submit()` sparar samtycket efter `_xf_mail_ok`, bara när inskicket sparas, inställningen är på och Relativt Cookie Consent är aktivt.
+- `render_entry_box()`, `export_csv()` och `privacy_data()` lägger till samtycket sist, bara för inskick som har det.
+
+### Att veta
+- **Mailet, webhookens JSON och `$meta`** (även i `relativt_form_submitted`) är oförändrade. Samtycket ligger i ett eget metafält.
+- **Inskick från en annan domän** (headless, `Origin` skiljer sig från sajtens) sparar inget samtycke – samtyckeskakan följer inte med dit. Filtret slår på det.
+- **Det som visas styrs av inskicken,** inte av om cookie-pluginet är aktivt just då. Tas cookie-pluginet bort visar äldre inskick fortfarande sitt samtycke.
+- **Integrationer som läser CSV-exporten** får två nya kolumner sist när ett formulär har inställningen på.
+- Inskick sparade före 1.18.0 har inget samtycke, och det går inte att ta fram i efterhand.
+
 ## [1.17.0] – 2026-11-18
 
 Nytt: **webhook per formulär.** Av som standard. Ett formulär som inte slår på den är oförändrat, och regressionstestet mot 1.15.0 är grönt. How-to: [docs/webhook.md](docs/webhook.md).

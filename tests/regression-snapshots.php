@@ -24,6 +24,9 @@
  * för resten av körningen) och körs med argumentet polylang. CSV-exporten
  * avslutar processen med exit och körs därför också i en egen process, med
  * argumentet csv.
+ *
+ * Argumenten rcc och rcc-pa (1.18.0) kör fallen med Relativt Cookie Consent
+ * aktivt, med formulärens inställning för cookie-samtycket av respektive på.
  */
 
 $xf_mode = $argv[1] ?? '';
@@ -82,6 +85,10 @@ function xf_regression_snapshots( bool $polylang = false ): array {
 	$_SERVER['HTTP_USER_AGENT'] = 'Mozilla/5.0 (Regressionstest)';
 
 	$use = static function ( array $form, array $options = [] ): void {
+		// 1.18.0, läget rcc-pa: inställningen för cookie-samtycket på i alla formulär.
+		if ( ! empty( $GLOBALS['__xf_cc_on'] ) ) {
+			$form['xf_cookie_consent'] = 1;
+		}
 		$GLOBALS['__form']         = $form;
 		$GLOBALS['__options']      = $options;
 		$GLOBALS['__transients']   = [];
@@ -344,6 +351,23 @@ if ( realpath( $_SERVER['SCRIPT_FILENAME'] ?? '' ) === realpath( __FILE__ ) ) {
 	$polylang = 'polylang' === $xf_mode;
 	if ( $polylang ) {
 		require_once __DIR__ . '/polylang-mock.php';
+	}
+
+	/*
+	 * 1.18.0: samma fall på en sajt med Relativt Cookie Consent och en
+	 * besökare som godkänt statistik men nekat marknadsföring.
+	 *   rcc    – formulärens inställning av (standard): allt ska vara
+	 *            identiskt med 1.15.0.
+	 *   rcc-pa – inställningen på i alla formulär: server-test.php plockar
+	 *            bort exakt det 1.18.0 lägger till, och resten ska vara
+	 *            identiskt med 1.15.0.
+	 */
+	if ( in_array( $xf_mode, [ 'rcc', 'rcc-pa' ], true ) ) {
+		$GLOBALS['__xf_cc_on'] = 'rcc-pa' === $xf_mode;
+		define( 'RCC_VERSION', '1.4.1' );
+		function rcc_get_settings() { return [ 'consent_version' => 2 ]; }
+		function rcc_cookie_name() { return 'relativt_cookie_consent'; }
+		$_COOKIE['relativt_cookie_consent'] = '{"necessary":true,"statistics":true,"marketing":false,"version":2,"id":"abcdefghijkl","timestamp":"2026-11-30T10:00:00Z"}';
 	}
 	echo json_encode( xf_regression_snapshots( $polylang ), JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES ) . "\n";
 }

@@ -825,6 +825,10 @@ check( 'inskicket sparas', 1 === count( $GLOBALS['__posts'] ) );
 check( 'mailet skickas', 1 === count( $GLOBALS['__mail'] ) );
 check( 'tacktexten följer med i svaret', ( $res->data['title'] ?? '' ) === 'Tack för ditt meddelande!' );
 check( 'utan tack-sida skickas ingen redirect', ! isset( $res->data['redirect'] ) );
+// 1.18.0: utan Relativt Cookie Consent sparas inget cookie-samtycke (riggen definierar det först under 1.8.0).
+check( 'utan Relativt Cookie Consent sparas inget cookie-samtycke', ! defined( 'RCC_VERSION' ) && [] === array_filter( $GLOBALS['__saved_meta'], static fn( $m ) => array_key_exists( Relativt_Form::COOKIE_CONSENT_META, $m ) ) );
+check( 'och metodens svar är null', null === $engine->cookie_consent_record( 12 ) );
+check( 'utan Relativt Cookie Consent visas inställningen inte i byggaren', null === xf_settings_field( 'field_xf_cookie_consent' ) );
 
 /*
  * Regression 1.1.0: för snabbt inskick fick tidigare FEJKAD SUCCÉ – besökaren
@@ -3006,7 +3010,7 @@ check( 'språkfilen, wpml-config.xml och how-to:n följer med i zip-filen', str_
 // Versionen står på tre ställen, och release.yml kräver att de stämmer överens.
 preg_match( '/^\s*\*\s*Version:\s*(\S+)/m', (string) file_get_contents( __DIR__ . '/../relativt-formular.php' ), $xf_header );
 preg_match( '/^Stable tag:\s*(\S+)/m', (string) file_get_contents( __DIR__ . '/../readme.txt' ), $xf_stable );
-check( 'Version-headern, konstanten och Stable tag är alla 1.17.0', '1.17.0' === ( $xf_header[1] ?? '' ) && '1.17.0' === RELATIVT_FORM_VERSION && '1.17.0' === ( $xf_stable[1] ?? '' ) );
+check( 'Version-headern, konstanten och Stable tag är alla 1.18.0', '1.18.0' === ( $xf_header[1] ?? '' ) && '1.18.0' === RELATIVT_FORM_VERSION && '1.18.0' === ( $xf_stable[1] ?? '' ) );
 
 echo "\nFlerspråkiga sajter (1.15.0): med Polylang\n";
 
@@ -4042,6 +4046,214 @@ $GLOBALS['__postmeta'] = [];
 
 
 /* =============================================================================
+ * Cookie-samtycket i inskicket (1.18.0)
+ *
+ * Per formulär, av som standard. Riggen har haft RCC_VERSION och
+ * rcc_get_settings() sedan 1.8.0-testerna, men inte rcc_get_consent(). Först
+ * prövas därför läsningen av kakan för cookie-pluginets äldre versioner,
+ * sedan med rcc_get_consent().
+ * ========================================================================== */
+echo "\nCookie-samtycket i inskicket (1.18.0)\n";
+
+/** Skicka ett inskick och ge det sparade cookie-samtycket (null = inget sparat, false = inget inskick sparat). */
+function xf_cc_submit( array $extra = [] ) {
+	$GLOBALS['__transients'] = [];
+	$GLOBALS['__mail']       = [];
+	$GLOBALS['__posts']      = [];
+	$GLOBALS['__saved_meta'] = [];
+	$res = Relativt_Form::instance()->rest_submit( new WP_REST_Request( xf_submit_body( $extra ) ) );
+	if ( 200 !== $res->status || ! $GLOBALS['__saved_meta'] ) {
+		return false;
+	}
+	$saved = end( $GLOBALS['__saved_meta'] );
+	return $saved[ Relativt_Form::COOKIE_CONSENT_META ] ?? null;
+}
+
+xf_wh_reset( xf_test_form() );
+$GLOBALS['__rcc_settings'] = [ 'consent_version' => 2 ];
+$xf_cc_cookie = static fn( array $c ): string => (string) json_encode( $c );
+unset( $_COOKIE['relativt_cookie_consent'], $_SERVER['HTTP_ORIGIN'] );
+
+// --- Inställningen: av som standard ---------------------------------------------
+$engine->register_fields();
+$xf_cc_field = xf_settings_field( 'field_xf_cookie_consent' );
+check( 'byggaren: "Spara besökarens cookie-samtycke" under Lagring, av som standard, när cookie-pluginet finns', null !== $xf_cc_field && 'xf_cookie_consent' === $xf_cc_field['name'] && 'true_false' === $xf_cc_field['type'] && 0 === $xf_cc_field['default_value'] );
+$xf_cc_keys = array_column( $GLOBALS['__field_groups']['group_xf_settings']['fields'], 'key' );
+check( 'byggaren: direkt efter "Koppla inskicket till sidan"', array_search( 'field_xf_cookie_consent', $xf_cc_keys, true ) === array_search( 'field_xf_post_context', $xf_cc_keys, true ) + 1 );
+
+$_COOKIE['relativt_cookie_consent'] = $xf_cc_cookie( [ 'statistics' => true, 'marketing' => true, 'version' => 2 ] );
+check( 'inställningen av (standard): inget sparas, trots cookie-plugin och kaka', null === xf_cc_submit() && false === $engine->cookie_consent_enabled( 12 ) );
+$GLOBALS['__form']['xf_cookie_consent'] = 0;
+check( 'inställningen uttryckligen av: inget sparas', null === xf_cc_submit() );
+add_filter( 'relativt_form_store_cookie_consent', static fn() => true );
+check( 'filtret kan inte slå på sparandet för ett formulär med inställningen av', null === xf_cc_submit() );
+remove_all_filters( 'relativt_form_store_cookie_consent' );
+
+$GLOBALS['__form']['xf_cookie_consent'] = 1;
+Relativt_Form::flush_fields_cache();
+check( 'inställningen på: cookie_consent_enabled() svarar ja', true === $engine->cookie_consent_enabled( 12 ) );
+unset( $_COOKIE['relativt_cookie_consent'] );
+
+// --- Läsningen av kakan (cookie-pluginet före 1.4.0) --------------------------
+check( 'kakan saknas: inget val för båda', [ 'statistics' => 'none', 'marketing' => 'none' ] === xf_cc_submit() );
+$_COOKIE['relativt_cookie_consent'] = $xf_cc_cookie( [ 'necessary' => true, 'statistics' => true, 'marketing' => false, 'version' => 2 ] );
+check( 'statistik godkänd, marknadsföring nekad', [ 'statistics' => 'granted', 'marketing' => 'denied' ] === xf_cc_submit() );
+$_COOKIE['relativt_cookie_consent'] = $xf_cc_cookie( [ 'statistics' => true, 'marketing' => true, 'version' => 2 ] );
+check( 'båda godkända', [ 'statistics' => 'granted', 'marketing' => 'granted' ] === xf_cc_submit() );
+$_COOKIE['relativt_cookie_consent'] = $xf_cc_cookie( [ 'statistics' => false, 'marketing' => false, 'version' => 2 ] );
+check( 'båda nekade (Endast nödvändiga)', [ 'statistics' => 'denied', 'marketing' => 'denied' ] === xf_cc_submit() );
+$_COOKIE['relativt_cookie_consent'] = $xf_cc_cookie( [ 'statistics' => false, 'marketing' => true, 'version' => '2' ] );
+check( 'marknadsföring utan statistik, versionen som sträng', [ 'statistics' => 'denied', 'marketing' => 'granted' ] === xf_cc_submit() );
+$_COOKIE['relativt_cookie_consent'] = $xf_cc_cookie( [ 'statistics' => true, 'marketing' => true, 'version' => 1 ] );
+check( 'samtycke till en äldre samtyckesversion: inget val, som i cookie-pluginet', [ 'statistics' => 'none', 'marketing' => 'none' ] === xf_cc_submit() );
+$GLOBALS['__rcc_settings'] = [];
+$_COOKIE['relativt_cookie_consent'] = $xf_cc_cookie( [ 'statistics' => true, 'marketing' => false ] );
+check( 'kaka utan version (cookie-pluginet 1.0.0) och sajt utan version räknas som version 1', [ 'statistics' => 'granted', 'marketing' => 'denied' ] === xf_cc_submit() );
+$_COOKIE['relativt_cookie_consent'] = $xf_cc_cookie( [ 'statistics' => 'allow', 'marketing' => 'granted' ] );
+check( 'allow och granted räknas som ja, som i formulärets skript', [ 'statistics' => 'granted', 'marketing' => 'granted' ] === xf_cc_submit() );
+$_COOKIE['relativt_cookie_consent'] = $xf_cc_cookie( [ 'statistics' => 'ja', 'version' => 1 ] );
+check( 'okänt värde och saknad kategori räknas som nekat', [ 'statistics' => 'denied', 'marketing' => 'denied' ] === xf_cc_submit() );
+$_COOKIE['relativt_cookie_consent'] = '{trasig json';
+check( 'trasig kaka: inget val, och inskicket går igenom', [ 'statistics' => 'none', 'marketing' => 'none' ] === xf_cc_submit() );
+$_COOKIE['relativt_cookie_consent'] = '"bara en sträng"';
+check( 'kaka som inte är ett objekt: inget val', [ 'statistics' => 'none', 'marketing' => 'none' ] === xf_cc_submit() );
+$_COOKIE['relativt_cookie_consent'] = '{"statistics":true,"pad":"' . str_repeat( 'x', 5000 ) . '"}';
+check( 'orimligt stor kaka läses inte', [ 'statistics' => 'none', 'marketing' => 'none' ] === xf_cc_submit() );
+$_COOKIE['relativt_cookie_consent'] = [ 'statistics' => 'true' ];
+check( 'kaka som array (relativt_cookie_consent[x]=…) läses inte', [ 'statistics' => 'none', 'marketing' => 'none' ] === xf_cc_submit() );
+
+// --- Det som INTE får ändras: metadata, mail, åtgärden ------------------------
+$GLOBALS['__rcc_settings'] = [ 'consent_version' => 2 ];
+$xf_cc_seen = [];
+add_action( 'relativt_form_submitted', static function ( $form_id, $values, $meta ) use ( &$xf_cc_seen ) { $xf_cc_seen[] = $meta; }, 10, 3 );
+$_COOKIE['relativt_cookie_consent'] = $xf_cc_cookie( [ 'statistics' => true, 'marketing' => true, 'version' => 2 ] );
+xf_cc_submit();
+$xf_cc_a = [ end( $GLOBALS['__saved_meta'] )['_xf_meta'], $GLOBALS['__mail'][0]['body'] ];
+unset( $_COOKIE['relativt_cookie_consent'] );
+xf_cc_submit();
+$xf_cc_b = [ end( $GLOBALS['__saved_meta'] )['_xf_meta'], $GLOBALS['__mail'][0]['body'] ];
+$xf_cc_strip = static fn( array $m ) => array_diff_key( $m, [ 'date' => 1, 'time' => 1 ] );
+check( 'metadatan (_xf_meta) är densamma oavsett samtycke, utan ny nyckel', $xf_cc_strip( $xf_cc_a[0] ) === $xf_cc_strip( $xf_cc_b[0] ) && ! array_key_exists( 'cookie_consent', $xf_cc_a[0] ) && ! str_contains( serialize( $xf_cc_a[0] ), 'granted' ) );
+check( 'mailet nämner inte cookie-samtycket', ! str_contains( $xf_cc_a[1], 'Cookie-samtycke' ) && ! str_contains( $xf_cc_a[1], 'Godkänt' ) );
+check( 'relativt_form_submitted får samma metadata som förut', 2 === count( $xf_cc_seen ) && $xf_cc_strip( $xf_cc_seen[0] ) === $xf_cc_strip( $xf_cc_seen[1] ) && ! str_contains( serialize( $xf_cc_seen ), 'granted' ) );
+remove_all_filters( 'relativt_form_submitted' );
+
+// --- Andra domäner (headless) och filtret ----------------------------------------
+$_COOKIE['relativt_cookie_consent'] = $xf_cc_cookie( [ 'statistics' => true, 'marketing' => false, 'version' => 2 ] );
+$_SERVER['HTTP_ORIGIN'] = 'https://exempel.se';
+check( 'Origin från sajtens egen domän: sparas', [ 'statistics' => 'granted', 'marketing' => 'denied' ] === xf_cc_submit() );
+$_SERVER['HTTP_ORIGIN'] = 'https://EXEMPEL.se';
+check( 'domänen jämförs utan hänsyn till versaler', [ 'statistics' => 'granted', 'marketing' => 'denied' ] === xf_cc_submit() );
+$_SERVER['HTTP_ORIGIN'] = 'https://frontend.exempel.app';
+check( 'inskick från en annan domän (headless): inget sparas, inskicket går igenom', null === xf_cc_submit() );
+$_SERVER['HTTP_ORIGIN'] = 'null';
+check( 'Origin: null (sandlådad sida): inget sparas', null === xf_cc_submit() );
+add_filter( 'relativt_form_store_cookie_consent', static fn( $store, $form_id ) => 12 === $form_id, 10, 2 );
+$_SERVER['HTTP_ORIGIN'] = 'https://frontend.exempel.app';
+check( 'filtret kan slå på sparandet för en annan domän, och får formulärets id', [ 'statistics' => 'granted', 'marketing' => 'denied' ] === xf_cc_submit() );
+remove_all_filters( 'relativt_form_store_cookie_consent' );
+add_filter( 'relativt_form_store_cookie_consent', static fn() => false );
+unset( $_SERVER['HTTP_ORIGIN'] );
+check( 'filtret false: inget sparas', null === xf_cc_submit() );
+remove_all_filters( 'relativt_form_store_cookie_consent' );
+
+$GLOBALS['__form']['xf_store'] = 0;
+Relativt_Form::flush_fields_cache();
+$GLOBALS['__mail']       = [];
+$GLOBALS['__saved_meta'] = [];
+$GLOBALS['__posts']      = [];
+$xf_cc_res = $engine->rest_submit( new WP_REST_Request( xf_submit_body() ) );
+check( 'lagring av: inget sparas, mailet går som förut', 200 === $xf_cc_res->status && [] === $GLOBALS['__saved_meta'] && 1 === count( $GLOBALS['__mail'] ) );
+xf_wh_reset( array_merge( xf_test_form(), [ 'xf_cookie_consent' => 1 ] ) );
+
+// --- JSON-export och import ---------------------------------------------------------
+$GLOBALS['__form'] = xf_test_form();
+check( 'export: xf_cookie_consent finns inte när det är av (exporten oförändrad)', ! array_key_exists( 'xf_cookie_consent', Relativt_Form_Portability::instance()->build_payload( 12 )['settings'] ) );
+$GLOBALS['__form'] = array_merge( xf_test_form(), [ 'xf_cookie_consent' => 1 ] );
+check( 'export: xf_cookie_consent följer med när det är på', true == ( Relativt_Form_Portability::instance()->build_payload( 12 )['settings']['xf_cookie_consent'] ?? null ) );
+check( 'import: xf_cookie_consent finns i vitlistan som bool', 'bool' === ( ( new ReflectionClassConstant( Relativt_Form_Portability::class, 'TOP_FIELDS' ) )->getValue()['xf_cookie_consent'] ?? null ) );
+
+// --- rcc_get_consent() (cookie-pluginet 1.4.0+) har företräde ---------------------
+if ( ! function_exists( 'rcc_get_consent' ) ) {
+	function rcc_get_consent() {
+		if ( ( $GLOBALS['__rcc_consent'] ?? null ) instanceof Throwable ) {
+			throw $GLOBALS['__rcc_consent'];
+		}
+		return $GLOBALS['__rcc_consent'] ?? null;
+	}
+}
+$_COOKIE['relativt_cookie_consent'] = $xf_cc_cookie( [ 'statistics' => true, 'marketing' => true, 'version' => 2 ] );
+$GLOBALS['__rcc_consent'] = null;
+check( 'rcc_get_consent() svarar null: inget val, även om kakan säger något annat', [ 'statistics' => 'none', 'marketing' => 'none' ] === xf_cc_submit() );
+$GLOBALS['__rcc_consent'] = [ 'necessary' => true, 'statistics' => false, 'marketing' => true, 'id' => 'abcdefghijkl', 'version' => 2, 'timestamp' => '' ];
+check( 'rcc_get_consent(): marknadsföring godkänd, statistik nekad', [ 'statistics' => 'denied', 'marketing' => 'granted' ] === xf_cc_submit() );
+$GLOBALS['__rcc_consent'] = new RuntimeException( 'trasigt' );
+check( 'ett undantag i cookie-pluginet stoppar inte inskicket: inget val', [ 'statistics' => 'none', 'marketing' => 'none' ] === xf_cc_submit() );
+$GLOBALS['__rcc_consent'] = [ 'statistics' => true, 'marketing' => false ];
+
+// --- Inskicksvyn, integritetsexporten, CSV ----------------------------------------
+$xf_cc_entry = static function ( $consent, array $meta = [] ): array {
+	$entry = [
+		'_xf_form_id' => 12,
+		'_xf_values'  => [ [ 'key' => 'namn', 'label' => 'Namn', 'value' => 'Anna', 'raw' => 'Anna', 'type' => 'text' ] ],
+		'_xf_meta'    => $meta + [ 'date' => '2026-11-30', 'time' => '10:00', 'page' => 'https://exempel.se/kontakt/', 'utm' => [] ],
+	];
+	if ( null !== $consent ) {
+		$entry[ Relativt_Form::COOKIE_CONSENT_META ] = $consent;
+	}
+	return $entry;
+};
+$xf_cc_view = static function ( array $entry ) use ( $engine ): string {
+	$GLOBALS['__postmeta'][ 4343 ] = $entry;
+	ob_start();
+	$engine->render_entry_box( (object) [ 'ID' => 4343 ] );
+	$html = (string) ob_get_clean();
+	unset( $GLOBALS['__postmeta'][ 4343 ] );
+	return $html;
+};
+
+$xf_cc_html = $xf_cc_view( $xf_cc_entry( [ 'statistics' => 'granted', 'marketing' => 'none' ] ) );
+check( 'vyn: egen tabell Cookie-samtycke efter metadatan', 1 === preg_match( '/<h4>Metadata<\/h4>.*<\/table><h4>Cookie-samtycke<\/h4>/s', $xf_cc_html ) );
+check( 'vyn: statistik och marknadsföring med läget i klartext', str_contains( $xf_cc_html, '<th style="width:200px">Statistik</th><td>Godkänt</td>' ) && str_contains( $xf_cc_html, '<th style="width:200px">Marknadsföring</th><td>Inget val</td>' ) );
+$xf_cc_html = $xf_cc_view( $xf_cc_entry( [ 'statistics' => 'denied', 'marketing' => 'denied' ] ) );
+check( 'vyn: Nekat', 2 === substr_count( $xf_cc_html, '<td>Nekat</td>' ) );
+check( 'vyn: inskick utan cookie-samtycke (utan cookie-pluginet, före 1.18.0) visar ingenting om det', ! str_contains( $xf_cc_view( $xf_cc_entry( null ) ), 'Cookie-samtycke' ) );
+check( 'vyn: ett okänt läge visas inte', ! str_contains( $xf_cc_view( $xf_cc_entry( [ 'statistics' => 'ja', 'marketing' => '<b>' ] ) ), 'Cookie-samtycke' ) );
+check( 'vyn: ett skadat metafält visas inte', ! str_contains( $xf_cc_view( $xf_cc_entry( 'granted' ) ), 'Cookie-samtycke' ) );
+check( 'vyn: den befintliga samtyckesrutan heter fortfarande Samtycke', str_contains( $xf_cc_view( $xf_cc_entry( [ 'statistics' => 'granted', 'marketing' => 'granted' ], [ 'consent' => 'Godkänt: Villkoren' ] ) ), '<th style="width:200px">Samtycke</th><td>Godkänt: Villkoren</td>' ) );
+
+$GLOBALS['__postmeta'][ 4344 ] = $xf_cc_entry( [ 'statistics' => 'granted', 'marketing' => 'denied' ] );
+$xf_cc_data = call( $engine, 'privacy_data', [ 4344 ] );
+check( 'integritetsexporten tar med samtycket, sist', [ [ 'name' => 'Cookie-samtycke statistik', 'value' => 'Godkänt' ], [ 'name' => 'Cookie-samtycke marknadsföring', 'value' => 'Nekat' ] ] === array_slice( $xf_cc_data, -2 ) );
+$GLOBALS['__postmeta'][ 4344 ] = $xf_cc_entry( null );
+check( 'integritetsexporten utan samtycket: inga rader', ! str_contains( serialize( call( $engine, 'privacy_data', [ 4344 ] ) ), 'Cookie-samtycke' ) );
+unset( $GLOBALS['__postmeta'][ 4344 ] );
+
+// CSV-exporten körs i en egen process – utan Relativt Cookie Consent. Kolumnerna
+// styrs av inskicken, inte av om cookie-pluginet är aktivt i exporten.
+$xf_cc_rows = static fn( string $csv ) => array_map( static fn( $l ) => str_getcsv( $l, ';', '"', '\\' ), array_values( array_filter( explode( "\n", preg_replace( '/^\xEF\xBB\xBF/', '', $csv ) ) ) ) );
+$xf_cc_csv  = $xf_cc_rows( xf_regression_csv( [
+	8001 => $xf_cc_entry( [ 'statistics' => 'granted', 'marketing' => 'denied' ], [ 'post_title' => 'Kurs', 'post_id' => 82 ] ),
+	8002 => $xf_cc_entry( null ),
+	8003 => $xf_cc_entry( [ 'statistics' => 'none', 'marketing' => 'none' ] ),
+] ) );
+check( 'CSV: två kolumner allra sist, efter Sidtitel och Post-ID', [ 'Sidtitel', 'Post-ID', 'Cookie-samtycke statistik', 'Cookie-samtycke marknadsföring' ] === array_slice( $xf_cc_csv[0] ?? [], -4 ) );
+check( 'CSV: läget i klartext', [ 'Kurs', '82', 'Godkänt', 'Nekat' ] === array_slice( $xf_cc_csv[1] ?? [], -4 ) );
+check( 'CSV: inskick utan samtycket får tomma celler, skilt från Inget val', [ '', '' ] === array_slice( $xf_cc_csv[2] ?? [], -2 ) && [ 'Inget val', 'Inget val' ] === array_slice( $xf_cc_csv[3] ?? [], -2 ) );
+check( 'CSV: lika många celler på varje rad som i rubriken', 1 === count( array_unique( array_map( 'count', $xf_cc_csv ) ) ) );
+$xf_cc_plain = xf_regression_csv( [ 8004 => $xf_cc_entry( null ), 8005 => $xf_cc_entry( null, [ 'post_title' => 'Kurs', 'post_id' => 82 ] ) ] );
+check( 'CSV utan inskick med samtycket: inga nya kolumner, Sidtitel och Post-ID fortfarande sist', ! str_contains( $xf_cc_plain, 'Cookie-samtycke' ) && [ 'Sidtitel', 'Post-ID' ] === array_slice( $xf_cc_rows( $xf_cc_plain )[0] ?? [], -2 ) );
+
+// --- Rendering och skriptets konfiguration är orörda -----------------------------
+check( 'inget om cookie-samtycket i markupen eller i skriptets konfiguration', ! str_contains( call( $engine, 'render_form', [ 12, [], '' ] ), 'cookie_consent' ) && ! str_contains( (string) json_encode( xf_read_config() ), 'cookieConsent' ) );
+
+unset( $_COOKIE['relativt_cookie_consent'], $_SERVER['HTTP_ORIGIN'], $GLOBALS['__rcc_consent'] );
+$GLOBALS['__rcc_settings'] = [];
+$GLOBALS['__saved_meta']   = [];
+xf_wh_reset( xf_test_form() );
+
+
+/* =============================================================================
  * Regression mot 1.15.0 (1.16.0)
  *
  * Befintliga formulär får inte påverkas av en uppdatering: samma markup,
@@ -4075,6 +4287,97 @@ foreach ( [ 'utan-polylang' => '', 'polylang' => ' polylang' ] as $xf_reg_part =
 		check( "{$xf_reg_name}: identisk med 1.15.0", $xf_reg_actual === $xf_reg_expected );
 	}
 }
+
+/*
+ * 1.18.0: samma fall på en sajt MED Relativt Cookie Consent och en besökare
+ * som godkänt statistik men nekat marknadsföring. Skriptets konfiguration
+ * jämförs inte: med cookie-pluginet har den sedan 1.7.0 rccCookie och
+ * rccConsentVersion.
+ *
+ *   rcc    – formulärens inställning av (standard). Allt ska vara identiskt
+ *            med 1.15.0, utan undantag.
+ *   rcc-pa – inställningen på i alla formulär. Det enda som får skilja sig är
+ *            det 1.18.0 lägger till – metafältet, två CSV-kolumner sist, en
+ *            tabell sist i vyn, två rader sist i integritetsexporten och
+ *            inställningen i JSON-exporten. Det plockas bort, och sedan ska
+ *            allt vara identiskt.
+ */
+echo "\nRegression mot 1.15.0 med Relativt Cookie Consent, inställningen av (1.18.0)\n";
+
+$xf_rcc_raw = (string) shell_exec( escapeshellarg( PHP_BINARY ) . ' -d display_errors=stderr ' . escapeshellarg( __DIR__ . '/regression-snapshots.php' ) . ' rcc' );
+$xf_rcc_now = json_decode( $xf_rcc_raw, true );
+check( 'regressionsskriptet går att köra (rcc)', is_array( $xf_rcc_now ), 'utdata är inte JSON, börjar med: ' . substr( trim( $xf_rcc_raw ), 0, 160 ) );
+$xf_rcc_now = is_array( $xf_rcc_now ) ? $xf_rcc_now : [];
+check( 'samma uppsättning fall som i facit (rcc)', array_keys( $xf_rcc_now ) === array_keys( (array) $xf_reg_facit['utan-polylang'] ) );
+foreach ( (array) $xf_reg_facit['utan-polylang'] as $xf_reg_name => $xf_reg_expected ) {
+	if ( 'config' === $xf_reg_name ) {
+		continue;
+	}
+	$xf_reg_actual = $xf_rcc_now[ $xf_reg_name ] ?? null;
+	if ( is_array( $xf_reg_expected ) && isset( $xf_reg_expected['svar'] ) ) {
+		foreach ( [ 'svar', 'mejl', 'inskick', 'csv', 'vy', 'integritet' ] as $xf_reg_part_key ) {
+			check( "{$xf_reg_name} – {$xf_reg_part_key}: identisk med 1.15.0 (rcc)", ( $xf_reg_actual[ $xf_reg_part_key ] ?? null ) === $xf_reg_expected[ $xf_reg_part_key ] );
+		}
+		continue;
+	}
+	check( "{$xf_reg_name}: identisk med 1.15.0 (rcc)", $xf_reg_actual === $xf_reg_expected );
+}
+
+echo "\nRegression mot 1.15.0 med Relativt Cookie Consent, inställningen på (1.18.0)\n";
+
+$xf_rcc_raw = (string) shell_exec( escapeshellarg( PHP_BINARY ) . ' -d display_errors=stderr ' . escapeshellarg( __DIR__ . '/regression-snapshots.php' ) . ' rcc-pa' );
+$xf_rcc_now = json_decode( $xf_rcc_raw, true );
+check( 'regressionsskriptet går att köra (rcc-pa)', is_array( $xf_rcc_now ), 'utdata är inte JSON, börjar med: ' . substr( trim( $xf_rcc_raw ), 0, 160 ) );
+$xf_rcc_now = is_array( $xf_rcc_now ) ? $xf_rcc_now : [];
+check( 'samma uppsättning fall som i facit (rcc-pa)', array_keys( $xf_rcc_now ) === array_keys( (array) $xf_reg_facit['utan-polylang'] ) );
+check( 'JSON-exporten har inställningen på', true == ( $xf_rcc_now['kontakt/json-export']['settings']['xf_cookie_consent'] ?? null ) );
+unset( $xf_rcc_now['kontakt/json-export']['settings']['xf_cookie_consent'] );
+
+$xf_rcc_view_add = '<h4>Cookie-samtycke</h4><table class="widefat striped"><tbody><tr><th style="width:200px">Statistik</th><td>Godkänt</td></tr><tr><th style="width:200px">Marknadsföring</th><td>Nekat</td></tr></tbody></table><p class="description">Besökarens val i cookie-rutan när formuläret skickades.</p>';
+$xf_rcc_csv_head = ';"Cookie-samtycke statistik";"Cookie-samtycke marknadsföring"';
+$xf_rcc_csv_row  = ";Godkänt;Nekat\n";
+$xf_rcc_priv     = [ [ 'name' => 'Cookie-samtycke statistik', 'value' => 'Godkänt' ], [ 'name' => 'Cookie-samtycke marknadsföring', 'value' => 'Nekat' ] ];
+$xf_rcc_stored   = 0;
+
+foreach ( (array) $xf_reg_facit['utan-polylang'] as $xf_reg_name => $xf_reg_expected ) {
+	if ( 'config' === $xf_reg_name ) {
+		continue;
+	}
+	$xf_reg_actual = $xf_rcc_now[ $xf_reg_name ] ?? null;
+	if ( ! ( is_array( $xf_reg_expected ) && isset( $xf_reg_expected['svar'] ) ) ) {
+		check( "{$xf_reg_name}: identisk med 1.15.0 (rcc-pa)", $xf_reg_actual === $xf_reg_expected );
+		continue;
+	}
+
+	$xf_reg_actual = is_array( $xf_reg_actual ) ? $xf_reg_actual : [];
+	$xf_rcc_has    = null !== ( $xf_reg_expected['vy'] ?? null ); // Ett sparat inskick.
+	$xf_rcc_ok     = true;
+
+	if ( $xf_rcc_has ) {
+		$xf_rcc_stored++;
+		$xf_rcc_ok = $xf_rcc_ok && [ 'statistics' => 'granted', 'marketing' => 'denied' ] === ( $xf_reg_actual['inskick']['meta'][ Relativt_Form::COOKIE_CONSENT_META ] ?? null );
+		unset( $xf_reg_actual['inskick']['meta'][ Relativt_Form::COOKIE_CONSENT_META ] );
+
+		$xf_rcc_csv  = (string) ( $xf_reg_actual['csv'] ?? '' );
+		$xf_rcc_nl   = strpos( $xf_rcc_csv, "\n" );
+		$xf_rcc_ok   = $xf_rcc_ok && false !== $xf_rcc_nl && str_ends_with( substr( $xf_rcc_csv, 0, (int) $xf_rcc_nl ), $xf_rcc_csv_head ) && str_ends_with( $xf_rcc_csv, $xf_rcc_csv_row );
+		if ( $xf_rcc_ok ) {
+			$xf_rcc_csv = substr( $xf_rcc_csv, 0, (int) $xf_rcc_nl - strlen( $xf_rcc_csv_head ) ) . substr( $xf_rcc_csv, (int) $xf_rcc_nl, - strlen( $xf_rcc_csv_row ) ) . "\n";
+		}
+		$xf_reg_actual['csv'] = $xf_rcc_csv;
+
+		$xf_rcc_ok = $xf_rcc_ok && str_contains( (string) $xf_reg_actual['vy'], $xf_rcc_view_add );
+		$xf_reg_actual['vy'] = str_replace( $xf_rcc_view_add, '', (string) $xf_reg_actual['vy'] );
+
+		$xf_rcc_ok = $xf_rcc_ok && $xf_rcc_priv === array_slice( (array) $xf_reg_actual['integritet'], -2 );
+		$xf_reg_actual['integritet'] = array_slice( (array) $xf_reg_actual['integritet'], 0, -2 );
+	}
+	check( "{$xf_reg_name} – tillägget från 1.18.0 finns, och bara där det ska", $xf_rcc_ok );
+	foreach ( [ 'svar', 'mejl', 'inskick', 'csv', 'vy', 'integritet' ] as $xf_reg_part_key ) {
+		check( "{$xf_reg_name} – {$xf_reg_part_key}: identisk med 1.15.0 (rcc-pa)", ( $xf_reg_actual[ $xf_reg_part_key ] ?? null ) === $xf_reg_expected[ $xf_reg_part_key ] );
+	}
+}
+check( 'fallen täcker sparade inskick', $xf_rcc_stored >= 10 );
 
 echo "\n" . str_repeat( '─', 50 ) . "\n";
 printf( "%d godkända, %d underkända\n\n", $passed, $failed );

@@ -3,7 +3,7 @@ Contributors: relativt
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 8.0
-Stable tag: 1.17.0
+Stable tag: 1.18.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -22,6 +22,10 @@ Kräver Advanced Custom Fields Pro.
 Fullständig dokumentation: https://github.com/relativtwebb/relativt-formular
 
 == Upgrade Notice ==
+
+= 1.18.0 =
+Inga åtgärder för befintliga formulär. Cookie-samtycket i inskicket är av
+som standard och slås på per formulär.
 
 = 1.17.0 =
 Inga åtgärder för befintliga formulär. Webhooken är av som standard. Den som
@@ -46,6 +50,13 @@ Utan samtyckesverktyg skrivs kampanjkakan inte längre. Se CHANGELOG för hur
 det gamla beteendet behålls.
 
 == Changelog ==
+
+= 1.18.0 =
+Cookie-samtycket i inskicket. Med Relativt Cookie Consent på sajten kan ett
+formulär spara besökarens val för statistik och marknadsföring (godkänt,
+nekat eller inget val) med inskicket. Det visas i inskicket, CSV-exporten
+och integritetsexporten, inte i mailet eller webhooken. Av som standard;
+befintliga formulär är oförändrade.
 
 = 1.17.0 =
 Webhook per formulär: inskicket som JSON till en https-adress, t.ex. Zapier,

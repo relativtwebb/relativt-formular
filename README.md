@@ -17,6 +17,7 @@ Byggd för byråarbete: samma motor på flera kundsajter, formulär som kan flyt
 - **Inskickslagring** med konfigurerbar gallring och CSV-export.
 - **Webhook per formulär:** inskicket som JSON till t.ex. Zapier, efter mailet och efter att besökaren fått sitt svar, med omförsök och status på inskicket – av som standard, se [Webhook](#webhook).
 - **Personuppgifter:** inskicken kan exporteras och raderas med WordPress integritetsverktyg, samtyckesrutan sparas med texten som gällde, IP-adressen sparas bara om den slås på – se [Personuppgifter](#personuppgifter).
+- **Cookie-samtycket i inskicket:** med [Relativt Cookie Consent](https://github.com/relativtwebb/relativt-cookie-consent) på sajten kan ett formulär spara besökarens val för statistik och marknadsföring med inskicket – av som standard, se [Cookie-samtycket i inskicket](#cookie-samtycket-i-inskicket).
 - **Tillgänglighet:** riktiga etiketter, fel kopplade till fälten och upplästa, fokus till första felet, och autofyll-attribut på fält för besökarens egna uppgifter (WCAG 1.3.5) – se [Autofyll](#autofyll).
 - **Statistik** över inskickens metadata: över tid, kanaler, kampanjer, sidor, enhet och klockslag – se [Statistik](#statistik).
 - **Export och import av formulärdefinitioner** som JSON.
@@ -276,6 +277,7 @@ add_filter( 'relativt_form_submit_icon_class', fn( $c ) => trim( "$c ct-fancy-ic
 | `relativt_form_step_counter` | `'Steg {current} av {total}'` | Texten i stegindikatorn |
 | `relativt_form_webhook_payload` | datan enligt [docs/webhook.md](docs/webhook.md) | Ändra eller lägg till nycklar i webhookens JSON. Får `$data`, `$form_id`, `$values`, `$meta`; returnera `null` för att inte skicka |
 | `relativt_form_webhook_args` | timeout 10, inga omdirigeringar, JSON-huvuden | Argumenten till `wp_safe_remote_post()`. Får `$args`, `$form_id`, `$data`. Timeouten hålls inom 1–10 sekunder |
+| `relativt_form_store_cookie_consent` | `true`, utom för inskick från en annan domän | Spara besökarens cookie-samtycke med inskicket. Får `$store` och `$form_id`; registrera med `10, 2`. Körs bara när formulärets inställning är på och Relativt Cookie Consent finns, se [Cookie-samtycket i inskicket](#cookie-samtycket-i-inskicket) |
 | `relativt_form_field_choices` | alternativen ur fältets textruta | Fyll eller spärra alternativen i val-fält. Får `$list`, `$field`, `$form_id` och `$context` (`post_id`, `phase`); registrera med `10, 4`. Se [docs/dynamiska-alternativ.md](docs/dynamiska-alternativ.md) |
 
 ### Krokar för tillägg (1.9.0)
@@ -471,6 +473,32 @@ Filtret `relativt_form_utm_cookie`:
 ```php
 add_filter( 'relativt_form_utm_cookie', fn() => 'always' );
 ```
+
+### Cookie-samtycket i inskicket
+
+Sedan 1.18.0. **Av som standard, per formulär:** slå på **Spara besökarens cookie-samtycke** under Inställningar → Lagring. Inställningen visas bara när **Relativt Cookie Consent** är aktivt på sajten. Med den på får varje sparat inskick med sig vad besökaren valt i cookie-rutan när formuläret skickades, för statistik och marknadsföring var för sig:
+
+| Läge | Betyder |
+|---|---|
+| **Godkänt** | Besökaren har godkänt kategorin. |
+| **Nekat** | Besökaren har gjort ett val, men inte godkänt kategorin – t.ex. *Endast nödvändiga*. |
+| **Inget val** | Samtyckeskakan `relativt_cookie_consent` saknas, går inte att läsa, eller gäller en äldre samtyckesversion än sajtens. Det sista räknar cookie-pluginet också som inget val: besökaren får rutan igen. |
+
+Samtycket läses på servern ur samtyckeskakan i själva inskicket, med cookie-pluginets `rcc_get_consent()` (1.4.0+) eller, i äldre versioner, med samma regler som formulärets skript. Formulärets skript och sidcache påverkar det inte: `/submit` är ett POST-anrop som inte cachas.
+
+**Var det syns:** i inskicket i wp-admin (egen tabell, *Cookie-samtycke*, under metadatan), som kolumnerna *Cookie-samtycke statistik* och *Cookie-samtycke marknadsföring* allra sist i CSV-exporten, och i integritetsexporten. Det är skilt från **Samtycke**, som är formulärets egen kryssruta.
+
+**Var det inte syns:** i mailet, i webhookens JSON och i `$meta` för `relativt_form_submitted`. Det ligger i ett eget metafält på inskicket, `_xf_cookie_consent` (`[ 'statistics' => 'granted'|'denied'|'none', 'marketing' => … ]`).
+
+**Med inställningen av, eller utan Relativt Cookie Consent,** sparas ingenting, och inskicksvyn, CSV-exporten och integritetsexporten ser ut som förut. Inställningen följer med i JSON-exporten när den är på. Det som visas styrs av inskicken: ett inskick sparat medan cookie-pluginet var aktivt visar sitt samtycke även om cookie-pluginet tas bort senare, och i en CSV med blandade inskick får de utan samtycket tomma celler – skilt från *Inget val*.
+
+**Headless:** ett inskick från en annan domän än sajtens (`Origin` skiljer sig från sajtens domän) sparar inget samtycke. Samtyckeskakan hör till WordPress-domänen och följer inte med, så *Inget val* vore fel. En frontend som ändå skickar med kakan kan slå på det med filtret:
+
+```php
+add_filter( 'relativt_form_store_cookie_consent', fn( $store, $form_id ) => true, 10, 2 );
+```
+
+Filtret körs bara för formulär som har inställningen på – det kan stänga av sparandet men inte slå på det för ett formulär med inställningen av. Inskick utan lagring (*Spara inskick* av) sparar heller inget.
 
 ## Cloudflare Turnstile
 
@@ -676,7 +704,7 @@ Importen läser aldrig in fältnamn rakt av — allt passerar en vitlista, och d
 
 Inskicken innehåller personuppgifter. Pluginet gör det här; integritetspolicyn, den rättsliga grunden och avtalen med webbhotell och e-postleverantör är sajtens.
 
-**Begäran om registerutdrag eller radering.** Inskicken ingår i WordPress egna verktyg: **Verktyg → Exportera personuppgifter** och **Verktyg → Radera personuppgifter**. Ett inskick hittas om adressen står i något av formulärets e-postfält, oavsett versaler – en adress som bara nämns i ett meddelande räknas inte. Exporten tar med fältvärdena och metadatan (sida, sidtitel och post-ID om formuläret kopplar inskicket till sidan, samtycke, webbläsare, IP om den sparats, kampanjdata). Raderingen tar bort inskicken helt. Måste ett inskick sparas av annat skäl:
+**Begäran om registerutdrag eller radering.** Inskicken ingår i WordPress egna verktyg: **Verktyg → Exportera personuppgifter** och **Verktyg → Radera personuppgifter**. Ett inskick hittas om adressen står i något av formulärets e-postfält, oavsett versaler – en adress som bara nämns i ett meddelande räknas inte. Exporten tar med fältvärdena och metadatan (sida, sidtitel och post-ID om formuläret kopplar inskicket till sidan, samtycke, webbläsare, IP om den sparats, kampanjdata) och, för inskick som har det, [cookie-samtycket](#cookie-samtycket-i-inskicket). Raderingen tar bort inskicken helt. Måste ett inskick sparas av annat skäl:
 
 ```php
 add_filter( 'relativt_form_privacy_erase', fn( $erase, $entry_id ) =>
@@ -713,7 +741,7 @@ Misslyckas ett mail sparas inskicket ändå (om lagringen är på) och en varnin
 npm ci
 npx playwright install chromium
 
-php tests/server-test.php   # 1518 assertions: validering, villkor, routing, mail, rendering, REST-flödet, definitionen, Turnstile, import, statistik, flersteg, språk, dynamiska alternativ, webhook, regression mot 1.15.0
+php tests/server-test.php   # 1835 assertions: validering, villkor, routing, mail, rendering, REST-flödet, definitionen, Turnstile, import, statistik, flersteg, språk, dynamiska alternativ, webhook, cookie-samtycket, regression mot 1.15.0 (även med Relativt Cookie Consent)
 npx playwright test         # 454 tester i riktig webbläsare, desktop och mobil
 ```
 
@@ -727,7 +755,7 @@ Demon som webbläsartesterna körs mot genereras av den riktiga renderaren via r
 
 **Sajter utan Polylang får inte påverkas av språkstödet.** `tests/fixtures/i18n-1.14.0.json` är allt en besökare kunde få se i 1.14.0 – texterna, konfigurationen till skriptet, markup och svaren från `/form`, `/token` och `/submit`, spärr för spärr – genererat av `tests/i18n-snapshots.php` innan språkstödet byggdes. `server-test.php` kör samma sak med dagens kod, i en ren process utan Polylang, och kräver att allt är identiskt; det enda som får tillkomma är `lang` i konfigurationen. Fallet med Polylang körs mot `tests/polylang-mock.php`, som efterliknar de delar av Polylang språkstödet vilar på. Webbläsartesterna får en svensk och en engelsk sida (`php tests/build-i18n-demo.php` → `demo-i18n-sv.html` och `demo-i18n-en.html`) där serverns svar är inspelade från den riktiga `rest_submit()` och väljs efter det språk skriptet faktiskt skickar.
 
-**Befintliga formulär ska bete sig exakt som i 1.15.0.** `tests/fixtures/regression-1.15.0.json` genererades av `tests/regression-snapshots.php` mot 1.15.0-koden (`git archive v1.15.0`). Det kör representativa formulär – kontaktformulär med villkor och mottagarregel, alla fälttyper med samtyckesruta, flersteg, bekräftelsefält, Turnstile, kampanjdata med och utan klick-id, utan lagring och med Polylang – genom hela kedjan och samlar markup, skriptets konfiguration, svaren från `/form`, `/token` och `/submit`, mejlet, det sparade inskicket, CSV-raden, inskicksvyn, integritetsexporten och JSON-exporten. `server-test.php` kör samma sak med dagens kod i egna processer och kräver att allt är identiskt. Dynamiska alternativ och sidkontext har egna demosidor (`php tests/build-dynamic-demo.php` → `demo-dynamic.html`, `demo-dynamic-steps.html` och `demo-dynamic-115.html`, den sista med JS:en från 1.15.0 i `tests/fixtures/relativt-formular-1.15.0.js`), och webhooken en (`php tests/build-webhook-demo.php` → `demo-webhook.html`) som visar att adressen och hemligheten aldrig når webbläsaren.
+**Befintliga formulär ska bete sig exakt som i 1.15.0.** `tests/fixtures/regression-1.15.0.json` genererades av `tests/regression-snapshots.php` mot 1.15.0-koden (`git archive v1.15.0`). Det kör representativa formulär – kontaktformulär med villkor och mottagarregel, alla fälttyper med samtyckesruta, flersteg, bekräftelsefält, Turnstile, kampanjdata med och utan klick-id, utan lagring och med Polylang – genom hela kedjan och samlar markup, skriptets konfiguration, svaren från `/form`, `/token` och `/submit`, mejlet, det sparade inskicket, CSV-raden, inskicksvyn, integritetsexporten och JSON-exporten. `server-test.php` kör samma sak med dagens kod i egna processer och kräver att allt är identiskt. Sedan 1.18.0 körs fallen två gånger till med Relativt Cookie Consent aktivt: med formulärens inställning för cookie-samtycket av (`php tests/regression-snapshots.php rcc`), där allt ska vara identiskt med 1.15.0, och med den på (`rcc-pa`), där exakt det 1.18.0 lägger till plockas bort – metafältet, två CSV-kolumner, en tabell i vyn, två rader i integritetsexporten och inställningen i JSON-exporten – och resten ska vara identiskt. Dynamiska alternativ och sidkontext har egna demosidor (`php tests/build-dynamic-demo.php` → `demo-dynamic.html`, `demo-dynamic-steps.html` och `demo-dynamic-115.html`, den sista med JS:en från 1.15.0 i `tests/fixtures/relativt-formular-1.15.0.js`), och webhooken en (`php tests/build-webhook-demo.php` → `demo-webhook.html`) som visar att adressen och hemligheten aldrig når webbläsaren.
 
 Båda sviterna kör automatiskt vid varje push. Servertesterna körs mot PHP 8.0, 8.2 och 8.4 — det är den matrisen som bevisar `Requires PHP: 8.0`, inte headern i sig.
 
